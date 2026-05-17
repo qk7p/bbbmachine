@@ -48,8 +48,10 @@ class FishingBot:
         self._slider_appear_delay = float(timing.get("slider_appear_delay", 0.5))
         self._slider_lead_time = float(timing.get("slider_lead_time", 0.08))
         self._slider_track_frames = int(timing.get("slider_track_frames", 2))
-        self._slider_retry_interval = float(timing.get("slider_retry_interval", 0.07))
-        self._slider_max_clicks = int(timing.get("slider_max_clicks", 4))
+        self._slider_retry_interval = float(timing.get("slider_retry_interval", 0.04))
+        self._slider_max_clicks = int(timing.get("slider_max_clicks", 14))
+        spreads = timing.get("slider_spread_px", [-40, -20, 0, 20, 40])
+        self._slider_spread_px: list[int] = [int(x) for x in spreads]
         self._catch_pause = float(timing.get("catch_pause", 0.5))
         self._fish_interval = float(timing.get("hunt_fish_interval", 0.01))
         self._overlay = debug_overlay
@@ -62,6 +64,7 @@ class FishingBot:
         self._slider_next_click_at: float = 0.0
         self._slider_gone_frames = 0
         self._catch_until: float = 0.0
+        self._fish_click_cooldown_until: float = 0.0
         self._verbose = False
         self._last_diag_log: float = 0.0
         self._last_slider_diag_log: float = 0.0
@@ -130,7 +133,11 @@ class FishingBot:
             return
 
         frame = self._capture.grab_water()
-        stats = self._fish.frame_stats(frame)
+        # Single analyze() per frame — frame_stats() also calls analyze and would break motion.
+        analysis = self._fish.analyze(frame)
+        stats = analysis.stats
+        flash = analysis.flash
+        dark = analysis.dark
 
         if stats.bad_capture:
             if not self._warned_bad_capture:
@@ -167,27 +174,39 @@ class FishingBot:
             time.sleep(0.05)
             return
 
-        candidate = self._fish.detect_candidate(frame)
-        cand_screen = None
-        if candidate is not None:
-            cand_screen = self._capture.to_screen_point(
-                self._config.water, candidate.local_x, candidate.local_y
-            )
+        if now < self._fish_click_cooldown_until:
+            time.sleep(self._fish_interval)
+            return
 
-        hit = self._fish.detect(frame)
+        click_target = flash or dark
+        hit = self._fish.confirm_flash(click_target) if click_target else None
+
         fish_screen = None
-        if hit is not None:
-            fish_screen = self._capture.to_screen_point(
-                self._config.water, hit.local_x, hit.local_y
+        cand_screen = None
+        if click_target is not None:
+            pt = self._capture.to_screen_point(
+                self._config.water, click_target.local_x, click_target.local_y
             )
+            if hit is not None:
+                fish_screen = pt
+            else:
+                cand_screen = pt
+
+        status = "scanning"
+        if hit is not None:
+            status = "fish → click"
+        elif flash is not None:
+            status = "fish flash"
+        elif dark is not None:
+            status = "fish seen"
 
         self._sync_overlay(
             phase=Phase.HUNT_FISH.value,
             catch_screen=False,
             fish_screen=fish_screen,
-            fish_candidate_screen=cand_screen if hit is None else None,
+            fish_candidate_screen=cand_screen,
             slider_screen=None,
-            status="scanning" if hit is None else "fish confirmed",
+            status=status,
         )
 
         if hit is None:
@@ -200,6 +219,8 @@ class FishingBot:
         if self._overlay is not None:
             self._overlay.mark_click(sx, sy, "fish click")
         self._human.click_at(sx, sy, target="fish")
+        self._fish.reset()
+        self._fish_click_cooldown_until = time.monotonic() + 0.2
 
         now = time.monotonic()
         self.phase = Phase.HUNT_SLIDER
@@ -207,14 +228,14 @@ class FishingBot:
         self._slider_clicks_done = 0
         self._slider_gone_frames = 0
         self._slider_next_click_at = 0.0
-        self._slider_gone_frames = 0
         self._slider_wait_until = now + self._slider_appear_delay
         self._slider_deadline = self._slider_wait_until + self._slider_timeout
         self._last_slider_diag_log = 0.0
         self._sync_overlay(phase=Phase.HUNT_SLIDER.value, status="slider wait")
         logger.info(
-            "Waiting %.2fs for slider, then hunting (%.1fs timeout)",
+            "Waiting %.2fs for slider, then up to %d clicks (%.1fs)",
             self._slider_appear_delay,
+            self._slider_max_clicks,
             self._slider_timeout,
         )
 
@@ -252,8 +273,8 @@ class FishingBot:
             self._slider_tracker.add(now, float(slider_screen[0]))
         elif self._slider_clicks_done > 0:
             self._slider_gone_frames += 1
-            if self._slider_gone_frames >= 4:
-                logger.info("Slider gone after click — next fish")
+            if self._slider_gone_frames >= 6:
+                logger.info("Slider gone after %d clicks — next fish", self._slider_clicks_done)
                 self._human.post_round_pause()
                 self._enter_hunt_fish()
                 return
@@ -281,7 +302,8 @@ class FishingBot:
             return
 
         if self._slider_clicks_done >= self._slider_max_clicks:
-            logger.warning("Slider max clicks reached — back to fish")
+            logger.warning("Slider max clicks (%d) — back to fish", self._slider_max_clicks)
+            self._human.post_round_pause()
             self._enter_hunt_fish()
             return
 
@@ -289,15 +311,19 @@ class FishingBot:
         sl, sr = self._capture.slider_screen_x_bounds()
         lead = self._slider_lead_time
         predicted = self._slider_tracker.predict_x(lead)
-        if predicted is not None:
-            sx = SliderTracker.clamp_x(predicted, sl, sr)
+        base_x = predicted if predicted is not None else float(sx)
+        spread = self._slider_spread_px[
+            self._slider_clicks_done % len(self._slider_spread_px)
+        ]
+        sx = SliderTracker.clamp_x(base_x + spread, sl, sr)
 
         vx = self._slider_tracker.velocity_x()
         logger.info(
-            "Slider click #%d @ (%d, %d) lead=%.0fms vx=%.0f",
+            "Slider click #%d @ (%d, %d) spread=%+d lead=%.0fms vx=%.0f",
             self._slider_clicks_done + 1,
             sx,
             sy,
+            spread,
             lead * 1000,
             vx,
         )
