@@ -1,0 +1,59 @@
+monitor: 1
+
+water:
+  left: 400
+  top: 200
+  width: 600
+  height: 350
+
+slider:
+  left: 500
+  top: 580
+  width: 400
+  height: 80
+
+detection:
+  fish_v_max: 65
+  fish_s_max: 120
+  min_fish_area: 350
+  confirm_frames: 1
+  catch_screen_v_mean: 75
+  motion_thresh: 16
+  bg_alpha: 0.12
+
+  slider_h_min: 85
+  slider_h_max: 145
+  slider_s_min: 60
+  slider_s_max: 255
+  slider_v_min: 80
+  slider_v_max: 255
+  min_slider_area: 40
+  slider_b_min: 120
+  slider_hough_min_radius: 6
+  slider_hough_max_radius: 45
+
+humanize:
+  click_offset_min: -6
+  click_offset_max: 6
+  fish_pre_click: [0.02, 0.06]
+  fish_post_click: [0.03, 0.08]
+  slider_pre_click: [0.0, 0.0]
+  slider_post_click: [0.02, 0.04]
+  slider_move_duration: [0.0, 0.0]
+  slider_offset_x: [-3, 3]
+  slider_offset_y: [-2, 2]
+  move_duration: [0.01, 0.03]
+  post_round_delay: [0.08, 0.18]
+
+timing:
+  slider_appear_delay: 0.5
+  slider_lead_time: 0.1
+  slider_track_frames: 2
+  slider_retry_interval: 0.07
+  slider_max_clicks: 4
+  slider_timeout: 2.0
+  catch_pause: 0.35
+  hunt_fish_interval: 0.005
+
+debug:
+  enabled: false
